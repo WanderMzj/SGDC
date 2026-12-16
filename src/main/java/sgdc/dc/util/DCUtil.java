@@ -45,7 +45,7 @@ public final class DCUtil {
         if ("legacy".equalsIgnoreCase(UPPER_MODE)) {
             return scoreUpperLegacy(S, mmax, f);
         }
-        if ("safe".equalsIgnoreCase(UPPER_MODE)) {         // sound bound, see CoverageProvider#scoreUpperSafe
+        if ("safe".equalsIgnoreCase(UPPER_MODE) || "covone".equalsIgnoreCase(UPPER_MODE)) { // covone sets the Coverage upper bound to 1
             return coverageProvider.scoreUpperSafe(S, f);
         }
         if ("one".equalsIgnoreCase(UPPER_MODE)) {          // experiment: CovUpper(S) = 1 for every node

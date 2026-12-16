@@ -18,7 +18,7 @@ import java.util.*;
  *
  * On the first N rows of a dataset it enumerates ALL ordered pairs (t,s), t != s, and computes
  * the exact Coverage of the paper for random DCs. It compares
- *   - the refactored rejection-sampling estimator (CoverageProvider),
+ *   - the fixed-sample estimator (CoverageProvider),
  *   - the original SGDC implementation (verbatim logic of the old CoverageHandler/Provider,
  *     serial variant), and
  * checks Theorem 1 and the admissibility of CovUpper(S) against exact values.

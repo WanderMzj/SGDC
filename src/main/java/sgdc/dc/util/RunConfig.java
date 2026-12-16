@@ -27,7 +27,7 @@ public final class RunConfig {
     public final double minimumSharedValue;
     /** master seed for all random components (sampling, coverage) */
     public final long seed;
-    /** accepted pair samples of the coverage estimator */
+    /** shared ordered pair draws of the coverage estimator */
     public final int coverageSamples;
     /** gamma of focused sampling: a method is kept while its smoothed yield is > gamma */
     public final double efficiencyThreshold;

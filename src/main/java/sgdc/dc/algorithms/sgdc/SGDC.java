@@ -115,7 +115,7 @@ public class SGDC {
        only uses S's own cached estimate or cached parents (their set only grows); re-evaluation is skipped.
        -Dsgdc.prunedMemo=false restores the original behaviour. */
     private static final boolean PRUNED_MEMO = Boolean.parseBoolean(System.getProperty("sgdc.prunedMemo", "true"))
-            && "safe".equalsIgnoreCase(DCUtil.UPPER_MODE);
+            && ("safe".equalsIgnoreCase(DCUtil.UPPER_MODE) || "covone".equalsIgnoreCase(DCUtil.UPPER_MODE));
     private BitSetTable pruned;
     /* -Dsgdc.detEvidence (default true): evidences are indexed in a fixed order (search independent of hash/thread order) */
     private static final boolean DET_EVIDENCE = Boolean.parseBoolean(System.getProperty("sgdc.detEvidence", "true"));

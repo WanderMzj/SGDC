@@ -19,7 +19,7 @@ import java.util.*;
 
 /**
  * Reference scoring of an arbitrary DC list with a high-precision SAMPLED coverage estimate (independent seed,
- * ref.n accepted samples, default 200,000, Hoeffding half-width about 0.003 at 95%).
+ * ref.n shared draws, default 200,000).
  * Historical: the ground truth D_tau of the experiments is now built by {@link ExactRef} with the exact
  * Coverage over all ordered pairs; this class is kept to reproduce the earlier sampled reference and the
  * coverage_old column.
@@ -49,7 +49,7 @@ public class RefScore {
 
         try (PrintWriter w = new PrintWriter(System.getProperty("out"), "UTF-8")) {
             w.println("size\tsucc\tcoverage\tcoverage_old\tdc");
-            PairSample all = new PairSample(input, Long.getLong("ref.seed", 20260924L) + 1, n, n);
+            PairSample all = new PairSample(input, Long.getLong("ref.seed", 20260924L) + 1, n);
             for (String line : Files.readAllLines(new File(System.getProperty("in")).toPath(), StandardCharsets.UTF_8)) {
                 line = line.trim();
                 if (line.isEmpty() || line.startsWith("size\t")) continue;
@@ -81,7 +81,7 @@ public class RefScore {
         for (int i = 0; i < m; i++) bm[i] = all.bitmap(idx[i]);
         long[] cntK = new long[m + 1];
         for (int w = 0; w < all.words(); w++) {
-            for (int bit = 0; bit < 64; bit++) {
+            for (int bit = 0; bit < Math.min(64, all.size() - 64 * w); bit++) {
                 int k = 0;
                 for (int i = 0; i < m; i++) k += (int) ((bm[i][w] >>> bit) & 1L);
                 cntK[k]++;

@@ -7,8 +7,6 @@ import sgdc.dc.input.Input;
 import sgdc.dc.predicates.Predicate;
 import sgdc.dc.predicates.PredicateBuilder;
 import sgdc.dc.predicates.sets.PredicateBitSet;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -27,11 +25,10 @@ import sgdc.dc.helpers.BitSetTable;
  * by the ordered pair (t,s) and w(k) = (k+1)/m. Then
  * Coverage(phi) = sum_{k<m} |kE| w(k) / sum_{k<m} |kE| = E[w(K) | K <= m-1].
  *
- * <p>Estimator (rejection sampling): walk a fixed seeded stream of uniform ordered pairs with
- * t != s, keep a pair iff K <= m-1 (i.e. it does not violate phi), stop after n accepted
- * pairs and return the mean of (K+1)/m over them. With n = 10,000 Hoeffding gives
- * |error| <= sqrt(ln(40)/20000) ~ 0.0136 with probability >= 0.95. The guarantee needs all n accepted
- * samples; if the stream hits sgdc.cov.maxPairs first, fewer are used (counted in {@link #cappedEstimates()}).
+ * <p>Draw n ordered pairs once per run. Every candidate uses the same n draws
+ * for beta, and averages weights over its non-violating subset for Coverage.
+ * There is no candidate-specific stopping rule. The effective sample size for
+ * the conditional mean is the subset size, which may be smaller than n.
  *
  * <p>Upper bounds: {@link #scoreUpperSafe} is the sound bound used by the search (-Dsgdc.upper=safe, default).
  * {@link #coverageUpper} is the CovUpper of the paper (Sec. VI-A),
@@ -43,7 +40,7 @@ import sgdc.dc.helpers.BitSetTable;
  */
 public class CoverageProvider {
 
-    /** Accepted samples per DC (paper: n = 10,000). */
+    /** Shared draws per run (paper: n = 10,000). */
     public static final int DEFAULT_SAMPLE_SIZE = 10_000;
 
     private final PredicateBuilder predicates;
@@ -66,10 +63,9 @@ public class CoverageProvider {
 
     /* statistics */
     private long estimates = 0;
-    private long drawnPairs = 0;
     private long acceptedPairs = 0;
     private long minAccepted = Long.MAX_VALUE;  // smallest number of accepted samples of one estimate
-    private long capped = 0;                    // estimates that stopped at maxPairs with fewer than n accepted samples
+    private long zeroAccepted = 0;
 
     public CoverageProvider(Input input, PredicateBuilder predicates, int sampleSize) {
         this(input, predicates, sampleSize, Long.getLong("sgdc.cov.seed", 1L));
@@ -78,8 +74,7 @@ public class CoverageProvider {
     public CoverageProvider(Input input, PredicateBuilder predicates, int sampleSize, long seed) {
         this.predicates = predicates;
         this.sampleSize = Math.max(1, sampleSize);
-        int maxPairs = Integer.getInteger("sgdc.cov.maxPairs", 64 * this.sampleSize);
-        this.pairs = new PairSample(input, seed, this.sampleSize, maxPairs);
+        this.pairs = new PairSample(input, seed, this.sampleSize);
     }
 
     // ------------------------------------------------------------------ coverage
@@ -117,79 +112,41 @@ public class CoverageProvider {
         return Double.isNaN(b) ? 1.0 : b;
     }
 
-    /**
-     * Rejection-sampling estimate of Coverage(phi(S)); not cached.
-     * The empty predicate set has no coverage; by convention 0 is returned.
-     */
+    /** Conditional mean on the fixed sample. Empty support has estimate 0. */
     public synchronized double estimate(IBitSet s) {
         int m = s.cardinality();
-        lastBeta = 1.0;                                     // no stale value from the previous estimate
+        lastBeta = 1.0;
         if (m == 0 || pairs.isEmpty()) return 0.0;
-        if (m == 1) return 1.0;                             // only K = 0 is accepted and w(0) = 1/1
-        estimates++;
-
-        int[] idx = new int[m];
-        int q = 0;
-        for (int b = s.nextSetBit(0); b >= 0; b = s.nextSetBit(b + 1)) idx[q++] = b;
-
-        long accepted = 0;
-        long sumK = 0;
-        long viol = 0;
-        int w = 0;
-        while (true) {
-            long[][] bm = new long[m][];
-            for (int i = 0; i < m; i++) bm[i] = pairs.bitmap(idx[i]);
-            int words = pairs.words();
-            for (; w < words; w++) {
-                long all = -1L;
-                for (int i = 0; i < m; i++) all &= bm[i][w];
-                long accept = ~all;                        // K <= m-1  <=>  not all predicates hold
-                int c = Long.bitCount(accept);
-                if (accepted + c > sampleSize) {
-                    accept = lowestBits(accept, (int) (sampleSize - accepted));
-                    c = Long.bitCount(accept);
-                }
-                if (accepted + c >= sampleSize && accept != 0) {   // only pairs up to the last accepted one were drawn
-                    long hi = Long.highestOneBit(accept);
-                    viol += Long.bitCount(all & (hi | (hi - 1)));
-                } else {
-                    viol += Long.bitCount(all);
-                }
-                for (int i = 0; i < m; i++) sumK += Long.bitCount(bm[i][w] & accept);
-                accepted += c;
-                if (accepted >= sampleSize) {
-                    drawnPairs += 64L * (w + 1);
-                    lastBeta = (double) viol / (viol + accepted);
-                    return finish(sumK, accepted, m);
-                }
-            }
-            if (!pairs.extend()) {                          // stream exhausted (cap reached)
-                drawnPairs += 64L * w;
-                capped++;
-                if (accepted == 0) { lastBeta = 1.0; minAccepted = 0; return 0.0; }   // phi violated by every sampled pair
-                if (capped == 1) log.info("coverage sample stream capped at {} pairs: {} uses only {} accepted samples "
-                        + "(Hoeffding guarantee does not hold, see RESULT_COV_CAPPED)", pairs.size(), s, accepted);
-                lastBeta = (double) viol / (viol + accepted);
-                return finish(sumK, accepted, m);
-            }
+        if (m == 1) {
+            lastBeta = pairSelectivity(s.nextSetBit(0));
+            return lastBeta == 1.0 ? 0.0 : 1.0;
         }
-    }
 
-    private double finish(long sumK, long accepted, int m) {
+        long[][] bm = new long[m][];
+        int pos = 0;
+        for (int b = s.nextSetBit(0); b >= 0; b = s.nextSetBit(b + 1)) {
+            bm[pos++] = pairs.bitmap(b);
+        }
+        int violations = 0;
+        long sumK = 0;
+        for (int w = 0; w < pairs.words(); w++) {
+            long all = bm[0][w];
+            for (int i = 1; i < m; i++) all &= bm[i][w];
+            violations += Long.bitCount(all);
+            for (long[] bits : bm) sumK += Long.bitCount(bits[w] & ~all);
+        }
+        // Padding bits are zero in every bitmap. Subtract from the draw count,
+        // not the word capacity (10,000 draws use 10,048 bits of storage).
+        int accepted = pairs.size() - violations;
+        lastBeta = (double) violations / pairs.size();
+        estimates++;
         acceptedPairs += accepted;
         minAccepted = Math.min(minAccepted, accepted);
-        // mean of (K+1)/m over the accepted pairs
-        return (double) (sumK + accepted) / ((double) m * accepted);
-    }
-
-    private static long lowestBits(long x, int k) {
-        long r = 0;
-        for (int i = 0; i < k && x != 0; i++) {
-            long low = x & -x;
-            r |= low;
-            x ^= low;
+        if (accepted == 0) {
+            zeroAccepted++;
+            return 0.0; // beta = 1 still permits descendants to reach Coverage 1.
         }
-        return r;
+        return (double) (sumK + accepted) / ((double) m * accepted);
     }
 
     // ------------------------------------------------------------------ selectivity
@@ -294,6 +251,8 @@ public class CoverageProvider {
     private IBitSet hintKey; private int hintM; private double hintCov, hintBeta;
     /* -Dsgdc.parentLoop (default true): also look up every cached parent S - {q} when the hint does not prune */
     static final boolean PARENT_LOOP = Boolean.parseBoolean(System.getProperty("sgdc.parentLoop", "true"));
+    /** -Dsgdc.upper=covone (ablation): identical to safe, but every Coverage upper bound is 1; only the Succinctness bound prunes. */
+    static final boolean COV_ONE = "covone".equalsIgnoreCase(sgdc.dc.util.DCUtil.UPPER_MODE);
 
     /** The search is about to generate the children of S: use S as the parent hint (its estimate is cached). */
     public void setParentHint(IBitSet s) {
@@ -331,7 +290,10 @@ public class CoverageProvider {
     /** Coverage and violation fraction of phi(P) if already known without sampling, else null. */
     private double[] known(IBitSet p) {
         int m = p.cardinality();
-        if (m == 1) return new double[]{1.0, selectivity[p.nextSetBit(0)]};
+        if (m == 1) {
+            double beta = selectivity[p.nextSetBit(0)];
+            return new double[]{beta == 1.0 ? 0.0 : 1.0, beta};
+        }
         double c = cache().get(p, 0, Double.NaN);
         if (Double.isNaN(c)) return null;
         double b = cache().get(p, 1, Double.NaN);
@@ -424,7 +386,7 @@ public class CoverageProvider {
         // tie-break on ub and hence the search order are unchanged; parents are used only to prune early
         Arrays.fill(covUb, 1.0);
         tighten(covUb, cov, beta, m, 0);
-        covUb[0] = Math.min(covUb[0], cov);                                  // r = 0: phi(S) itself
+        if (!COV_ONE) covUb[0] = Math.min(covUb[0], cov);                                  // r = 0: phi(S) itself
         return combine(succ, covUb, R, f);
     }
 
@@ -433,7 +395,7 @@ public class CoverageProvider {
         for (int r = 0; r < covUb.length; r++) {
             int k = r + off;
             double v = k == 0 ? cov : beta + (1 - beta) * (mp * cov + k) / (mp + k);
-            if (v < covUb[r]) covUb[r] = v;
+            if (!COV_ONE && v < covUb[r]) covUb[r] = v;
         }
     }
 
@@ -463,22 +425,21 @@ public class CoverageProvider {
     }
 
     public String stats() {
-        return String.format("ubCalls=%d cheapPruned=%d (hint %d) exact=%d ".formatted(ubCalls, ubCheapPruned, ubHint, ubExact) + "coverage estimates=%d cached=%d pairStream=%d avgDrawn=%.1f avgAccepted=%.1f minAccepted=%d capped=%d",
-                estimates, cache().size(), pairs.size(),
-                estimates == 0 ? 0.0 : (double) drawnPairs / estimates,
-                estimates == 0 ? 0.0 : (double) acceptedPairs / estimates,
-                minAccepted(), capped);
+        return String.format(java.util.Locale.ROOT,
+                "ubCalls=%d cheapPruned=%d (hint %d) exact=%d coverage estimates=%d cached=%d "
+                + "pairStream=%d avgDrawn=%.1f avgAccepted=%.1f minAccepted=%d capped=0 zeroAccepted=%d mode=fixed",
+                ubCalls, ubCheapPruned, ubHint, ubExact, estimates, cache().size(), pairs.size(),
+                estimates == 0 ? 0.0 : (double) pairs.size(),
+                estimates == 0 ? 0.0 : (double) acceptedPairs / estimates, minAccepted(), zeroAccepted);
     }
 
-    /** Smallest number of accepted samples used by one estimate (n if no estimate was capped, 0 if none was made). */
+    /** Minimum non-violating count for estimates with at least two predicates. */
     public long minAccepted() {
         return estimates == 0 ? 0 : minAccepted;
     }
 
-    /** Number of estimates that hit sgdc.cov.maxPairs before collecting n accepted samples. */
+    /** Retained for existing result readers. Fixed sampling has no stream cap. */
     public long cappedEstimates() {
-        return capped;
+        return 0;
     }
-
-    private static final Logger log = LoggerFactory.getLogger(CoverageProvider.class);
 }
