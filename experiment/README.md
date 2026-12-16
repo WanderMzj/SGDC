@@ -28,7 +28,13 @@ Vary `--rows`, `--sgdc.alpha` and `--sgdc.tau`, and run SGDC.
 
 Run SGDC with different parameters and compare the dumped DCs (`--sgdc.dump`) with the result of exact-score computation.
 
-## Exp-7: Violation detection
+## Exp-8: Violation detection
+
+The [injected datasets](exp-8/injected/) include all 30 mixed-noise tables and 12 tables with conflicting copies. The directory contains a manifest, checksums and extraction instructions.
+
+### Optional CSV injector
+
+The separate Java utility below supports custom experiments. For the reported runs, use the archived tables above.
 
 Run `java -cp target/SGDC.jar sgdc.dc.inject.CsvErrorInjector <dir> <name> [seed]` (it reads `<dir>/<name>.csv`) to generate an error-injected dataset. The error rate, duplicate probability and mode, and primary-key column are set with `-Dinject.errorRate=...`, `-Dinject.duplicateRowProb=...`, `-Dinject.duplicateMode=...` and `-Dinject.pkColumn=...`.
 

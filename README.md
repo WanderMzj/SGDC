@@ -15,7 +15,7 @@ SGDC integrates three components in an iterative framework:
 - score-driven selective validation,
 - sample augmentation using DC-violating tuple pairs.
 
-To improve efficiency, SGDC estimates Coverage by rejection sampling, with a provable high-probability error bound, and prunes the search with an admissible score upper bound.
+SGDC samples 10,000 ordered tuple pairs once per search by default. It draws uniformly with replacement and excludes self-pairs. All candidates use the same draws for Coverage estimation and score pruning. For each candidate, SGDC computes the violation fraction over the full sample and averages the Coverage weights over the non-violating pairs. It draws no additional pairs. If all sampled pairs violate a candidate, the estimator returns zero Coverage and a violation fraction of one. Evidence sampling has a separate budget.
 
 ## Requirements
 
@@ -45,6 +45,8 @@ The 10 datasets used in the paper are in `experiment/datasets.zip`:
 ```shell
 unzip experiment/datasets.zip -d data
 ```
+
+The [Exp-8 injected datasets](experiment/exp-8/injected/) contain the noisy tables and the affected row IDs for the violation detection experiments. Discover constraints on the original tables, then evaluate them on their noisy versions.
 
 ## Run
 
@@ -79,7 +81,7 @@ Options can be given as `--key=value` on the command line or as JVM properties `
 | sgdc.tau | 0.55 | score threshold |
 | sgdc.K | 300 | size of the batch of candidates validated together |
 | sgdc.seed | 1 | global random seed; all sampling components derive from it |
-| sgdc.cov.n | 10000 | accepted samples per Coverage estimate |
+| sgdc.cov.n | 10000 | shared pair draws for Coverage per search |
 | sgdc.upper | safe | score upper bound (`safe` is admissible) |
 | sgdc.exact | false | if true, re-score the output with exact Coverage and keep only Score >= tau (the search then runs with threshold tau - sgdc.exact.margin) |
 | sgdc.exact.margin | 0.01 | threshold relaxation used when sgdc.exact=true |
@@ -102,7 +104,7 @@ The dump file is a TSV with columns `size, succ, coverage, score, dc`, sorted by
 | `RESULT_P n` | size of the predicate space |
 | `RESULT_DCS n` | number of output DCs |
 | `RESULT_TIMINGS ...` | per-stage times |
-| `RESULT_COV_CAPPED c minAccepted=k` | number of Coverage estimates that hit the sample cap |
+| `RESULT_COV_CAPPED c minAccepted=k` | c is always zero for fixed sampling. k is the minimum non-violating count across multi-predicate estimates (zero if none were computed) |
 | `RESULT_INCOMPLETE b` | `true` if the validation budget was exhausted and the result is partial |
 
 | Exit code | Meaning |
